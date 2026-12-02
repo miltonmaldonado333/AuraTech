@@ -14,6 +14,9 @@ import com.creatinaboys.ui.components.SpanishLabels;
 import com.creatinaboys.ui.components.VectorIcon;
 import com.creatinaboys.ui.theme.ThemeConstants;
 import com.creatinaboys.model.AthleteKey;
+import com.creatinaboys.service.DashboardService;
+import com.creatinaboys.service.DashboardSnapshot;
+import com.creatinaboys.service.IDashBoardService;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
@@ -30,9 +33,8 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
- * Pantalla de Inicio: saludo, accesos rápidos, indicadores del club, cobro del
- * mes, distribución por disciplina y categoría, pagos recientes y mensualidades
- * pendientes. Solo muestra datos; la lógica vive en los servicios.
+ * Home dashboard. Renders club information while loading data asynchronously.
+ * Business calculations remain delegated to application services.
  */
 public class HomePanel extends JPanel {
 
@@ -46,13 +48,26 @@ public class HomePanel extends JPanel {
     };
     private static final Font FONT_BIG = new Font("Segoe UI", Font.BOLD, 26);
 
-    private final AthleteService athleteService;
-    private final ISaleService saleService;
-    private final ICoachService coachService;
+    private final IDashBoardService dashboardService;
     private final Consumer<String> navigate;
 
     private final ScrollBody body = new ScrollBody();
     private String username = "";
+    private DashboardSnapshot dashboardData;
+    private long loadVersion;
+
+    private record DashboardData(
+            List<Athlete> athletes,
+            long active,
+            int coaches,
+            Map<AthleteKey, Double> paidMap,
+            double collected,
+            double expected,
+            List<Athlete> pending,
+            List<Payment> history,
+            Map<String, String> names) {
+
+    }
 
     /**
      * Debajo de este ancho (px) el tablero usa el diseño compacto.
@@ -64,75 +79,182 @@ public class HomePanel extends JPanel {
      * @param navigate recibe el nombre de la opción del menú ("Registrar",
      * "Pagos"...) a la que ir.
      */
-    public HomePanel(AthleteService athleteService, ISaleService saleService,
-            ICoachService coachService, Consumer<String> navigate) {
-        this.athleteService = athleteService;
-        this.saleService = saleService;
-        this.coachService = coachService;
-        this.navigate = navigate;
+    
+public HomePanel(
+        IDashBoardService dashboardService,
+        Consumer<String> navigate) {
 
-        setLayout(new BorderLayout());
-        setBackground(ThemeConstants.MAIN_BG);
-        body.setBackground(ThemeConstants.MAIN_BG);
-        body.setBorder(new EmptyBorder(24, 28, 24, 28));
+    this.dashboardService = Objects.requireNonNull(
+            dashboardService,
+            "Dashboard service cannot be null"
+    );
 
-        JScrollPane scroll = new JScrollPane(body);
-        scroll.setBorder(null);
-        scroll.getViewport().setBackground(ThemeConstants.MAIN_BG);
-        scroll.getVerticalScrollBar().setUnitIncrement(18);
-        add(scroll, BorderLayout.CENTER);
+    this.navigate = Objects.requireNonNull(
+            navigate,
+            "Navigation callback cannot be null"
+    );
 
-        addComponentListener(new java.awt.event.ComponentAdapter() {
-            @Override
-            public void componentResized(java.awt.event.ComponentEvent e) {
-                boolean nowCompact = getWidth() > 0 && getWidth() < COMPACT_BELOW;
-                if (nowCompact != compact) {
-                    compact = nowCompact;
-                    refresh();
-                }
+    setLayout(new BorderLayout());
+    setBackground(ThemeConstants.MAIN_BG);
+
+    body.setBackground(ThemeConstants.MAIN_BG);
+    body.setBorder(new EmptyBorder(24, 28, 24, 28));
+
+    JScrollPane scroll = new JScrollPane(body);
+    scroll.setBorder(null);
+
+    scroll.getViewport().setBackground(
+            ThemeConstants.MAIN_BG
+    );
+
+    scroll.getVerticalScrollBar().setUnitIncrement(18);
+
+    add(scroll, BorderLayout.CENTER);
+
+    addComponentListener(new java.awt.event.ComponentAdapter() {
+
+        @Override
+        public void componentResized(
+                java.awt.event.ComponentEvent event) {
+
+            boolean nowCompact =
+                    getWidth() > 0
+                    && getWidth() < COMPACT_BELOW;
+
+            if (nowCompact != compact) {
+                compact = nowCompact;
+                renderDashboard();
             }
-        });
+        }
+    });
 
-        refresh();
-    }
+    refresh();
+}
+
+            
 
     public void setUsername(String username) {
-        this.username = username == null ? "" : username.trim();
-        refresh();
+
+        this.username = username == null
+                ? ""
+                : username.trim();
+
+        if (dashboardData == null) {
+            showInitialView();
+        } else {
+            renderDashboard();
+        }
     }
 
     /**
-     * Vuelve a leer los datos y reconstruye el tablero.
+     * Reloads dashboard data without blocking the Swing event thread.
      */
-    public void refresh() {
+    
+public void refresh() {
+
+    if (!SwingUtilities.isEventDispatchThread()) {
+        SwingUtilities.invokeLater(this::refresh);
+        return;
+    }
+
+    final long requestedVersion = ++loadVersion;
+
+    if (dashboardData == null) {
+        showInitialView();
+    }
+
+    new SwingWorker<DashboardSnapshot, Void>() {
+
+        @Override
+        protected DashboardSnapshot doInBackground() {
+            return dashboardService.loadDashboard();
+        }
+
+        @Override
+        protected void done() {
+
+            if (requestedVersion != loadVersion) {
+                return;
+            }
+
+            try {
+                dashboardData = get();
+                renderDashboard();
+
+            } catch (InterruptedException exception) {
+
+                Thread.currentThread().interrupt();
+
+                showStatus(
+                        "Dashboard loading interrupted.",
+                        ThemeConstants.DANGER_RED
+                );
+
+            } catch (java.util.concurrent.ExecutionException exception) {
+
+                Throwable cause = exception.getCause();
+
+                if (cause != null) {
+                    cause.printStackTrace();
+                } else {
+                    exception.printStackTrace();
+                }
+
+                showStatus(
+                        "Unable to load dashboard.",
+                        ThemeConstants.DANGER_RED
+                );
+            }
+        }
+
+    }.execute();
+}
+
+
+
+    private void showInitialView() {
+
         body.removeAll();
         body.setLayout(new GridBagLayout());
-        try {
-            build();
-        } catch (RuntimeException ex) {
-            body.removeAll();
-            JLabel err = new JLabel("No se pudieron cargar los datos del inicio: " + ex.getMessage());
-            err.setFont(ThemeConstants.FONT_REGULAR);
-            err.setForeground(ThemeConstants.DANGER_RED);
-            body.add(err);
-        }
+
+        addRow(buildHero(), 0);
+
         body.revalidate();
         body.repaint();
     }
 
-    // ------------------------------------------------------------------ construcción
-    private void build() {
-        List<Athlete> athletes = athleteService.getAllAthletes();
-        long active = athletes.stream().filter(Athlete::isActive).count();
-        int coaches = coachService.getTotalCoachesCount();
+    private void renderDashboard() {
+        if (dashboardData == null) {
+            return;
+        }
+        body.removeAll();
+        body.setLayout(new GridBagLayout());
+        build(dashboardData);
+        body.revalidate();
+        body.repaint();
+    }
 
-        Map<AthleteKey, Double> paidMap = saleService.getPaidThisMonthByAthlete();
-        double collected = paidMap.values().stream().mapToDouble(Double::doubleValue).sum();
-        double expected = saleService.calculateEstimatedMonthlyRevenue();
-        List<Athlete> pending = saleService.getAthletesWithPendingPayment();
-        List<Payment> history = saleService.getPaymentHistory();
-        Map<String, String> names = athletes.stream()
-                .collect(Collectors.toMap(Athlete::getId, Athlete::getFullName, (a, b) -> a));
+    private void showStatus(String message, Color color) {
+        body.removeAll();
+        body.setLayout(new BorderLayout());
+        JLabel label = new JLabel(message, SwingConstants.CENTER);
+        label.setForeground(color);
+        label.setFont(ThemeConstants.FONT_REGULAR);
+        body.add(label, BorderLayout.CENTER);
+        body.revalidate();
+        body.repaint();
+    }
+
+    private void build(DashboardSnapshot data) {
+        List<Athlete> athletes = data.athletes();
+        long active = data.active();
+        int coaches = data.coaches();
+        Map<AthleteKey, Double> paidMap = data.paidMap();
+        double collected = data.collected();
+        double expected = data.expected();
+        List<Athlete> pending = data.pending();
+        List<Payment> history = data.history();
+        Map<String, String> names = data.names();
 
         int row = 0;
         addRow(buildHero(), row++);
@@ -154,11 +276,11 @@ public class HomePanel extends JPanel {
             JPanel both = new JPanel(new GridLayout(0, 1, 0, 14));
             both.setOpaque(false);
             both.add(section("POR DISCIPLINA", disciplineBars(athletes)));
-            both.add(section("POR CATEGORÍA", categoryBars(athletes)));
+            both.add(section("POR CATEGORÍA", categoryBars(athletes, data.categories())));
             mid.add(card("Distribución del club", "Deportistas por disciplina y categoría", both));
         } else {
             mid.add(card("Por disciplina", "Deportistas inscritos", disciplineBars(athletes)));
-            mid.add(card("Por categoría", "Deportistas según su edad", categoryBars(athletes)));
+            mid.add(card("Por categoría", "Deportistas según su edad", categoryBars(athletes, data.categories())));
         }
         addRow(mid, row++);
 
@@ -348,10 +470,20 @@ public class HomePanel extends JPanel {
         return bars(counts, athletes.size(), "Aún no hay deportistas registrados.");
     }
 
-    private JComponent categoryBars(List<Athlete> athletes) {
+    /**
+     * Una barra por cada categoría del catálogo (con o sin deportistas) más las categorías
+     * antiguas que aún tengan deportistas. Se agrupa por nombre, no por el enum fijo.
+     */
+    private JComponent categoryBars(List<Athlete> athletes, List<String> catalog) {
         Map<String, Long> counts = new LinkedHashMap<>();
-        for (CategoryEnum c : CategoryEnum.values()) {
-            counts.put(SpanishLabels.of(c.getName()), athletes.stream().filter(a -> c.equals(a.getCategory())).count());
+        for (String name : catalog) {
+            counts.putIfAbsent(SpanishLabels.of(name), 0L);
+        }
+        for (Athlete a : athletes) {
+            String name = a.getCategoryName();
+            if (name != null && !name.isBlank()) {
+                counts.merge(SpanishLabels.of(name), 1L, Long::sum);
+            }
         }
         return bars(counts, athletes.size(), "Aún no hay deportistas registrados.");
     }
@@ -407,7 +539,7 @@ public class HomePanel extends JPanel {
             }
             double owed = Math.max(0, a.getMonthlyFee() - paidMap.getOrDefault(a.getKey(), 0.0));
             list.add(personRow(a.getFullName(), SpanishLabels.of(a.getDiscipline()) + "  ·  "
-                    + SpanishLabels.of(a.getCategory() == null ? null : a.getCategory().getName()),
+                    + SpanishLabels.of(a.getCategoryName()),
                     Money.cop(owed), ThemeConstants.DANGER_RED, AMBER));
         }
         if (pending.size() > 5) {
