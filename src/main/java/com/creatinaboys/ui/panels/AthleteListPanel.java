@@ -1,8 +1,14 @@
 package com.creatinaboys.ui.panels;
 
+import com.creatinaboys.exceptions.DuplicateDataException;
+import com.creatinaboys.exceptions.InvalidAgeException;
+import com.creatinaboys.exceptions.ValidationException;
+import com.creatinaboys.validation.DataValidator;
+import com.creatinaboys.model.AgeCategory;
 import com.creatinaboys.model.Athlete;
 import com.creatinaboys.model.AthleteKey;
 import com.creatinaboys.model.Basketballer;
+import com.creatinaboys.model.CategoryEnum;
 import com.creatinaboys.model.Footballer;
 import com.creatinaboys.model.Payment;
 import com.creatinaboys.model.PaymentStatusEnum;
@@ -52,7 +58,10 @@ public class AthleteListPanel extends JPanel {
     private static final Locale CO = Locale.forLanguageTag("es-CO");
 
     private final AthleteService athleteService;
-    /** Opcional: si es null, el panel de detalle no muestra la información de pagos. */
+    /**
+     * Opcional: si es null, el panel de detalle no muestra la información de
+     * pagos.
+     */
     private final ISaleService saleService;
 
     private JTable table;
@@ -62,7 +71,11 @@ public class AthleteListPanel extends JPanel {
     private JPanel paginationPanel;
 
     private List<Athlete> filtered = new ArrayList<>();
-    /** Deportistas de la página visible, en el mismo orden que las filas de la tabla. */
+    private List<Athlete> allAthletes = new ArrayList<>();
+    /**
+     * Deportistas de la página visible, en el mismo orden que las filas de la
+     * tabla.
+     */
     private List<Athlete> pageRows = new ArrayList<>();
     private int currentPage = 1;
 
@@ -272,12 +285,17 @@ public class AthleteListPanel extends JPanel {
                 ModernButton.Style.SECONDARY, 210);
         btnToggle.addActionListener(e -> toggleSelectedStatus());
 
+        ModernButton btnEdit = new ModernButton("Editar", Type.EDIT,
+                ModernButton.Style.SECONDARY, 130);
+        btnEdit.addActionListener(e -> editSelectedAthlete());
+
         ModernButton btnDelete = new ModernButton("Eliminar Seleccionado", Type.TRASH,
                 ModernButton.Style.DANGER, 220);
         btnDelete.addActionListener(e -> deleteSelectedAthlete());
 
         JPanel actions = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
         actions.setOpaque(false);
+        actions.add(btnEdit);
         actions.add(btnToggle);
         actions.add(btnDelete);
 
@@ -292,7 +310,34 @@ public class AthleteListPanel extends JPanel {
      * pestaña).
      */
     public void loadAthleteData() {
-        applyFilterKeepingPage();
+
+        new SwingWorker<List<Athlete>, Void>() {
+
+            @Override
+            protected List<Athlete> doInBackground() {
+                return athleteService.getAllAthletes();
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    allAthletes = get();
+                    applyFilterKeepingPage();
+
+                } catch (Exception e) {
+                    e.printStackTrace();
+
+                    JOptionPane.showMessageDialog(
+                            AthleteListPanel.this,
+                            "Unable to load athletes: "
+                            + e.getMessage(),
+                            "Database Error",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+
+        }.execute();
     }
 
     private void applyFilter() {
@@ -305,13 +350,12 @@ public class AthleteListPanel extends JPanel {
             filtered = new ArrayList<>();
         } else {
             String q = txtSearch == null ? "" : SearchText.normalize(txtSearch.getText());
-            filtered = athleteService.getAllAthletes().stream()
+           filtered = allAthletes.stream()
                     .filter(a -> q.isEmpty()
                     || SearchText.contains(a.getId(), q)
                     || SearchText.contains(a.getFullName(), q)
                     || SearchText.contains(SpanishLabels.of(a.getDiscipline()), q)
-                    || SearchText.contains(a.getCategory() != null
-                            ? SpanishLabels.of(a.getCategory().getName()) : "Sin categoría", q))
+                    || SearchText.contains(SpanishLabels.of(a.getCategoryName()), q))
                     .collect(Collectors.toList());
         }
         refresh();
@@ -334,7 +378,7 @@ public class AthleteListPanel extends JPanel {
                 a.getId(),
                 a.getFullName(),
                 String.valueOf(a.getAge()),
-                a.getCategory() != null ? SpanishLabels.of(a.getCategory().getName()) : "Sin categoría",
+                SpanishLabels.of(a.getCategoryName()),
                 SpanishLabels.of(a.getDiscipline()),
                 a.getPaidUntil().format(DATE_FMT),
                 a.isActive() ? STATUS_ACTIVE : STATUS_INACTIVE,
@@ -440,7 +484,9 @@ public class AthleteListPanel extends JPanel {
         return wrap;
     }
 
-    /** Deportista de la fila indicada, o null si la fila no es válida. */
+    /**
+     * Deportista de la fila indicada, o null si la fila no es válida.
+     */
     private Athlete athleteAtRow(int row) {
         return (row >= 0 && row < pageRows.size()) ? pageRows.get(row) : null;
     }
@@ -458,7 +504,10 @@ public class AthleteListPanel extends JPanel {
         repaint();
     }
 
-    /** Tras recargar la tabla, vuelve a marcar al deportista seleccionado si sigue en la página. */
+    /**
+     * Tras recargar la tabla, vuelve a marcar al deportista seleccionado si
+     * sigue en la página.
+     */
     private void restoreSelection() {
         if (selectedKey == null) {
             return;
@@ -492,7 +541,7 @@ public class AthleteListPanel extends JPanel {
 
         addSection("INFORMACIÓN DEPORTIVA");
         addRow("Disciplina", SpanishLabels.of(a.getDiscipline()));
-        addRow("Categoría", a.getCategory() != null ? SpanishLabels.of(a.getCategory().getName()) : "Sin categoría");
+        addRow("Categoría", SpanishLabels.of(a.getCategoryName()));
         addRow("Dorsal", String.valueOf(a.getJerseyNumber()));
         if (a instanceof Footballer f) {
             addRow("Posición", f.getPlayingPosition());
@@ -535,7 +584,10 @@ public class AthleteListPanel extends JPanel {
         setDetailVisible(true);
     }
 
-    /** Con el detalle abierto la tabla queda más angosta: se oculta el texto de conteo para que quepan los botones. */
+    /**
+     * Con el detalle abierto la tabla queda más angosta: se oculta el texto de
+     * conteo para que quepan los botones.
+     */
     private void setDetailVisible(boolean visible) {
         detailWrap.setVisible(visible);
         lblInfo.setVisible(!visible);
@@ -594,8 +646,184 @@ public class AthleteListPanel extends JPanel {
 
         if (confirm == JOptionPane.YES_OPTION) {
             athleteService.toggleAthleteStatus(a.getKey());
-            applyFilterKeepingPage();
+            loadAthleteData();
         }
+    }
+
+    /** RF1: edita todos los datos del deportista seleccionado (el documento y la disciplina no cambian). */
+    private void editSelectedAthlete() {
+        Athlete a = athleteAtRow(table.getSelectedRow());
+        if (a == null) {
+            JOptionPane.showMessageDialog(this, "Selecciona un deportista de la tabla para editar sus datos.",
+                    "Ninguna Selección", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        boolean basketball = a instanceof Basketballer;
+        JTextField txtName = new JTextField(a.getFullName(), 22);
+        JTextField txtAge = new JTextField(String.valueOf(a.getAge()), 22);
+        JTextField txtPhone = new JTextField(a.getPhone(), 22);
+        JTextField txtJersey = new JTextField(String.valueOf(a.getJerseyNumber()), 22);
+        JTextField txtSpecific = new JTextField(basketball
+                ? String.format(Locale.US, "%.2f", ((Basketballer) a).getHeight())
+                : ((Footballer) a).getPlayingPosition(), 22);
+
+        JPanel form = new JPanel(new GridLayout(0, 1, 0, 6));
+        form.add(new JLabel("Documento: " + a.getId() + " — " + SpanishLabels.of(a.getDiscipline())
+                + " (no editable)"));
+        form.add(new JLabel("Nombre completo"));
+        form.add(txtName);
+        form.add(new JLabel("Edad"));
+        form.add(txtAge);
+        form.add(new JLabel("Teléfono"));
+        form.add(txtPhone);
+        form.add(new JLabel("Número de camiseta (dorsal)"));
+        form.add(txtJersey);
+        form.add(new JLabel(basketball ? "Estatura (metros, ej: 1.85)" : "Posición de juego"));
+        form.add(txtSpecific);
+
+        JTextField focusTarget = txtName;   // campo donde se coloca el cursor al abrir el formulario
+        while (true) {
+            if (!showEditDialog(form, focusTarget)) {
+                return;
+            }
+
+            // 1) Validar campo por campo; si uno falla, el cursor vuelve a ese campo.
+            JTextField bad = txtName;
+            int age = 0;
+            int jersey = 0;
+            double height = 0;
+            try {
+                bad = txtName;
+                DataValidator.validateFullName(txtName.getText());
+                bad = txtAge;
+                age = DataValidator.parseAge(txtAge.getText());
+                bad = txtPhone;
+                DataValidator.validateRequiredPhone(txtPhone.getText());
+                bad = txtJersey;
+                jersey = DataValidator.parseJerseyNumber(txtJersey.getText());
+                bad = txtSpecific;
+                if (basketball) {
+                    height = DataValidator.parseHeight(txtSpecific.getText());
+                } else {
+                    DataValidator.validateRequiredString(txtSpecific.getText(), "Posición de juego");
+                }
+            } catch (ValidationException ex) {
+                JOptionPane.showMessageDialog(this, ex.getMessage(),
+                        "Datos inválidos", JOptionPane.WARNING_MESSAGE);
+                focusTarget = bad;
+                continue;
+            }
+
+            // 2) Si no cambió nada, no se escribe en la base de datos.
+            String newName = txtName.getText().trim();
+            String newPhone = txtPhone.getText().trim();
+            String newSpecific = txtSpecific.getText().trim();
+            boolean unchanged = newName.equals(a.getFullName())
+                    && age == a.getAge()
+                    && newPhone.equals(a.getPhone())
+                    && jersey == a.getJerseyNumber()
+                    && (basketball
+                            ? Math.abs(height - ((Basketballer) a).getHeight()) < 1e-9
+                            : newSpecific.equals(((Footballer) a).getPlayingPosition()));
+            if (unchanged) {
+                JOptionPane.showMessageDialog(this, "No hay cambios que guardar.",
+                        "Sin cambios", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+
+            // 3) Si la nueva edad cambia categoría o mensualidad, se avisa antes de guardar.
+            //    Si la edad cae en varias categorías, primero se pregunta en cuál desea estar.
+            String chosenCategory = null;
+            if (age != a.getAge()) {
+                try {
+                    List<AgeCategory> options = athleteService.categoryOptionsForAge(age);
+                    AgeCategory newCategory;
+                    if (options.size() > 1) {
+                        newCategory = CategoryChooser.ask(this, age, options, a.getCategoryName());
+                        if (newCategory == null) {
+                            focusTarget = txtAge;
+                            continue;
+                        }
+                    } else if (options.size() == 1) {
+                        newCategory = options.get(0);
+                    } else {
+                        JOptionPane.showMessageDialog(this,
+                                "No hay una categoría configurada para la edad " + age + ".",
+                                "Datos inválidos", JOptionPane.WARNING_MESSAGE);
+                        focusTarget = txtAge;
+                        continue;
+                    }
+                    chosenCategory = newCategory.name();
+
+                    double newFee = newCategory.monthlyFee().doubleValue();
+                    boolean categoryChanged = !newCategory.name().equals(a.getCategoryName());
+                    boolean feeChanged = Double.compare(newFee, a.getMonthlyFee()) != 0;
+                    if (categoryChanged || feeChanged) {
+                        boolean otherDisciplines = allAthletes.stream().anyMatch(
+                                x -> x.getId().equals(a.getId()) && !x.getKey().equals(a.getKey()));
+                        String message = "Al cambiar la edad de " + a.getAge() + " a " + age + " años:\n\n"
+                                + "• Categoría: " + SpanishLabels.of(a.getCategoryName()) + " → "
+                                + SpanishLabels.of(newCategory.name()) + "\n"
+                                + "• Mensualidad: " + Money.cop(a.getMonthlyFee()) + " → " + Money.cop(newFee)
+                                + (otherDisciplines
+                                        ? "\n\nEl cambio también se aplica a las otras disciplinas de esta persona."
+                                        : "")
+                                + "\n\n¿Deseas continuar?";
+                        int confirm = JOptionPane.showConfirmDialog(this, message,
+                                "Cambia la mensualidad", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+                        if (confirm != JOptionPane.YES_OPTION) {
+                            focusTarget = txtAge;
+                            continue;
+                        }
+                    }
+                } catch (InvalidAgeException ex) {
+                    JOptionPane.showMessageDialog(this, ex.getMessage(),
+                            "Datos inválidos", JOptionPane.WARNING_MESSAGE);
+                    focusTarget = txtAge;
+                    continue;
+                }
+            }
+
+            // 4) Guardar
+            try {
+                athleteService.updateAthleteData(a.getKey(), newName, age, newPhone, jersey, newSpecific, chosenCategory);
+                loadAthleteData();
+                JOptionPane.showMessageDialog(this, "Datos actualizados correctamente.",
+                        "Actualizado", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            } catch (DuplicateDataException dup) {
+                JOptionPane.showMessageDialog(this, dup.getMessage(),
+                        "Dato duplicado", JOptionPane.WARNING_MESSAGE);
+                focusTarget = (dup.getField() == DuplicateDataException.Field.JERSEY) ? txtJersey : txtName;
+            } catch (ValidationException | InvalidAgeException ex) {
+                JOptionPane.showMessageDialog(this, ex.getMessage(),
+                        "Datos inválidos", JOptionPane.WARNING_MESSAGE);
+                focusTarget = txtName;
+            } catch (Exception ex) {
+                JOptionPane.showMessageDialog(this, "No se pudo actualizar: " + ex.getMessage(),
+                        "Error", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+        }
+    }
+
+    /** Muestra el formulario de edición con el cursor en {@code focus}. true = el usuario aceptó. */
+    private boolean showEditDialog(JPanel form, JTextField focus) {
+        JOptionPane pane = new JOptionPane(form, JOptionPane.PLAIN_MESSAGE, JOptionPane.OK_CANCEL_OPTION);
+        JDialog dialog = pane.createDialog(this, "Editar datos del deportista");
+        dialog.addWindowListener(new java.awt.event.WindowAdapter() {
+            @Override
+            public void windowOpened(java.awt.event.WindowEvent e) {
+                SwingUtilities.invokeLater(() -> {
+                    focus.requestFocusInWindow();
+                    focus.selectAll();
+                });
+            }
+        });
+        dialog.setVisible(true);
+        dialog.dispose();
+        return Integer.valueOf(JOptionPane.OK_OPTION).equals(pane.getValue());
     }
 
     private void deleteSelectedAthlete() {
@@ -608,13 +836,13 @@ public class AthleteListPanel extends JPanel {
 
         int confirm = JOptionPane.showConfirmDialog(this,
                 "¿Estás seguro de que deseas eliminar a " + a.getFullName()
-                        + " (ID: " + a.getId() + ") de " + SpanishLabels.of(a.getDiscipline()) + "?",
+                + " (ID: " + a.getId() + ") de " + SpanishLabels.of(a.getDiscipline()) + "?",
                 "Confirmar Eliminación", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
 
         if (confirm == JOptionPane.YES_OPTION) {
             try {
                 athleteService.deleteAthlete(a.getKey());
-                applyFilterKeepingPage();
+                loadAthleteData();
                 JOptionPane.showMessageDialog(this, "Deportista eliminado correctamente.",
                         "Eliminado", JOptionPane.INFORMATION_MESSAGE);
             } catch (Exception ex) {
