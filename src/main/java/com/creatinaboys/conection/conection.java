@@ -9,11 +9,11 @@ import java.sql.SQLException;
 
 public class conection {
 
-    private static final String URL =
-            "jdbc:postgresql://aws-1-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require";
+    private static final String URL =System.getenv("URL");
+           
 
-    private static final String USER =
-            "postgres.fqtaynutgijgkqnydpkn";
+    private static final String USER = System.getenv("USER");
+            
     private static final HikariDataSource dataSource =
             createDataSource();
 
